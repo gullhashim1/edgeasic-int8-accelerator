@@ -67,11 +67,12 @@ module tb_descriptor_manager;
 
         // TEST 1: Reset Defaults
         $display("\n[TEST 1] Checking Reset Default Active Descriptor");
-        if (active_desc.op_type !== OP_CONV_GEMM || active_desc.m !== 16'd0) begin
-            $display("  FAIL: Reset active_desc not matching defaults!");
+        if (active_desc.op_type !== OP_CONV_GEMM || active_desc.m !== 16'd0 ||
+            (^active_desc === 1'bx)) begin
+            $display("  FAIL: Reset active_desc not matching defaults or contains X!");
             errors++;
         end else begin
-            $display("  PASS: active_desc defaults verified.");
+            $display("  PASS: active_desc defaults verified (no X bits).");
         end
 
         // TEST 2: TC-DESC-001 Commit While Idle (engine_busy = 0)
@@ -99,11 +100,16 @@ module tb_descriptor_manager;
             active_desc.o_base !== 64'h3000_0000 ||
             active_desc.m !== 16'd64 ||
             active_desc.n !== 16'd32 ||
-            active_desc.k !== 16'd128) begin
-            $display("  FAIL: Active descriptor did not update to shadow values!");
+            active_desc.k !== 16'd128 ||
+            active_desc.kernel !== 4'h0 ||
+            active_desc.stride !== 4'h0 ||
+            active_desc.pad !== 4'h0 ||
+            active_desc.lut_base !== 64'h0 ||
+            (^active_desc === 1'bx)) begin
+            $display("  FAIL: Active descriptor did not update cleanly or contains X!");
             errors++;
         end else begin
-            $display("  PASS: Active descriptor cleanly updated upon commit accept.");
+            $display("  PASS: Active descriptor cleanly updated upon commit accept (no X fields).");
         end
 
         // TEST 3: TC-DESC-002 Reject Unsafe Commit While Busy (engine_busy = 1)

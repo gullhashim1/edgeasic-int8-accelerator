@@ -35,7 +35,8 @@ module descriptor_manager (
     // --- REGISTRATION LOGIC ---
     always_ff @(posedge clk) begin
         if (!rst_n) begin
-            // Clear out the active running descriptor on reset
+            // Clear out the entire active running descriptor on reset (no X fields)
+            active_desc                 <= '0;
             active_desc.op_type         <= config_pkg::OP_CONV_GEMM;
             active_desc.act_mode        <= config_pkg::ACT_NONE;
             active_desc.residual_en     <= 1'b0;
@@ -46,9 +47,13 @@ module descriptor_manager (
             active_desc.o_base          <= 64'h0;
             active_desc.bq_base         <= 64'h0;
             active_desc.input1_base     <= 64'h0;
+            active_desc.lut_base        <= 64'h0;
             active_desc.m               <= 16'h0;
             active_desc.n               <= 16'h0;
             active_desc.k               <= 16'h0;
+            active_desc.kernel          <= 4'h0;
+            active_desc.stride          <= 4'h0;
+            active_desc.pad             <= 4'h0;
             active_desc.src0_tensor_id  <= 4'h0;
             active_desc.dst_tensor_id   <= 4'h0;
         end else if (commit_accept) begin
@@ -60,6 +65,7 @@ module descriptor_manager (
     // --- CONTINUOUS INACTIVE TRACKING ---
     // The inactive shadow layout mirrors whatever the host alters in real-time
     always_comb begin
+        inactive_desc                 = '0;
         inactive_desc.op_type         = csr_op_type;
         inactive_desc.act_mode        = csr_act_mode;
         inactive_desc.residual_en     = 1'b0; // Hardwired defaults until future weeks
@@ -70,9 +76,13 @@ module descriptor_manager (
         inactive_desc.o_base          = csr_o_base;
         inactive_desc.bq_base         = 64'h0;
         inactive_desc.input1_base     = 64'h0;
+        inactive_desc.lut_base        = 64'h0;
         inactive_desc.m               = csr_m;
         inactive_desc.n               = csr_n;
         inactive_desc.k               = csr_k;
+        inactive_desc.kernel          = 4'h0;
+        inactive_desc.stride          = 4'h0;
+        inactive_desc.pad             = 4'h0;
         inactive_desc.src0_tensor_id  = 4'h0;
         inactive_desc.dst_tensor_id   = 4'h0;
     end

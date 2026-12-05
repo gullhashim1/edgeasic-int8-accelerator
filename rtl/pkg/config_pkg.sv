@@ -25,6 +25,7 @@ package config_pkg;
     localparam int ACC_ADDR_W = 8;         // Depth address width for accumulation buffer
     localparam int CHAN_W = 8;             // Channel index bit-width
     localparam int TENSOR_ID_W = 4;        // Up to 16 entries in the Tensor Table
+    localparam int LUT_DEPTH = 256;        // 2^OUT_W entries for post-requant SiLU LUT
 
     // Operation Types (OP_TYPE encodings)
     typedef enum logic [3:0] {

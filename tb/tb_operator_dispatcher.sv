@@ -9,11 +9,15 @@ module tb_operator_dispatcher;
     logic        clk;
     logic        rst_n;
 
-    logic        start_pulse;
-    descriptor_t active_desc;
+    logic        start_dispatch;
+    descriptor_t desc;
 
-    logic        start_conv_gemm;
-    logic        start_conv2d_engine;
+    logic        conv_gemm_en;
+    logic        conv2d_en;
+    logic        maxpool_sppf_en;
+    logic        lut_silu_en;
+    logic        raw_export_en;
+    logic        addressing_only_op;
     logic        error_unsupported_op;
 
     int errors = 0;
@@ -23,18 +27,60 @@ module tb_operator_dispatcher;
     operator_dispatcher dut (
         .clk                 (clk),
         .rst_n               (rst_n),
-        .start_pulse         (start_pulse),
-        .active_desc         (active_desc),
-        .start_conv_gemm     (start_conv_gemm),
-        .start_conv2d_engine (start_conv2d_engine),
+        .start_dispatch      (start_dispatch),
+        .desc                (desc),
+        .conv_gemm_en        (conv_gemm_en),
+        .conv2d_en           (conv2d_en),
+        .maxpool_sppf_en     (maxpool_sppf_en),
+        .lut_silu_en         (lut_silu_en),
+        .raw_export_en       (raw_export_en),
+        .addressing_only_op  (addressing_only_op),
         .error_unsupported_op(error_unsupported_op)
     );
 
+    task automatic check_dispatch(
+        input op_type_e op,
+        input logic     exp_gemm,
+        input logic     exp_conv2d,
+        input logic     exp_pool,
+        input logic     exp_silu,
+        input logic     exp_raw,
+        input logic     exp_addr,
+        input logic     exp_err,
+        input string    label
+    );
+        logic [6:0] got, exp;
+        begin
+            desc.op_type   = op;
+            start_dispatch = 1'b1;
+            #1;
+            got = {conv_gemm_en, conv2d_en, maxpool_sppf_en, lut_silu_en,
+                   raw_export_en, addressing_only_op, error_unsupported_op};
+            exp = {exp_gemm, exp_conv2d, exp_pool, exp_silu,
+                   exp_raw, exp_addr, exp_err};
+            if (got !== exp) begin
+                $display("  FAIL [%s]: expected flags %07b, got %07b", label, exp, got);
+                errors++;
+            end else begin
+                $display("  PASS [%s]: flags %07b", label, got);
+            end
+
+            start_dispatch = 1'b0;
+            #1;
+            got = {conv_gemm_en, conv2d_en, maxpool_sppf_en, lut_silu_en,
+                   raw_export_en, addressing_only_op, error_unsupported_op};
+            if (got !== 7'b0) begin
+                $display("  FAIL [%s]: outputs did not gate off when start_dispatch=0 (got %07b)", label, got);
+                errors++;
+            end
+        end
+    endtask
+
     initial begin
-        clk = 0;
-        rst_n = 0;
-        start_pulse = 0;
-        active_desc = '0;
+        clk            = 0;
+        rst_n          = 0;
+        start_dispatch = 0;
+        desc           = '0;
 
         #10 rst_n = 1;
         #10;
@@ -43,59 +89,16 @@ module tb_operator_dispatcher;
         $display("STARTING OPERATOR DISPATCHER TESTS (TC-ERR-001)");
         $display("=================================================");
 
-        // TEST 1: Dispatch Baseline OP_CONV_GEMM
-        $display("\n[TEST 1] Dispatching OP_CONV_GEMM");
-        active_desc.op_type = OP_CONV_GEMM;
-        @(posedge clk);
-        start_pulse <= 1'b1;
-        @(posedge clk);
-        start_pulse <= 1'b0;
-        #1;
-        if (start_conv_gemm !== 1'b1 || start_conv2d_engine !== 1'b0 || error_unsupported_op !== 1'b0) begin
-            $display("  FAIL: Failed to trigger start_conv_gemm!");
-            errors++;
-        end else begin
-            $display("  PASS: start_conv_gemm pulsed high for 1 cycle.");
-        end
-
-        @(posedge clk);
-        #1;
-        if (start_conv_gemm !== 1'b0) begin
-            $display("  FAIL: start_conv_gemm did not auto-clear!");
-            errors++;
-        end else begin
-            $display("  PASS: start_conv_gemm correctly auto-cleared.");
-        end
-
-        // TEST 2: Dispatch OP_CONV2D
-        $display("\n[TEST 2] Dispatching OP_CONV2D");
-        active_desc.op_type = OP_CONV2D;
-        @(posedge clk);
-        start_pulse <= 1'b1;
-        @(posedge clk);
-        start_pulse <= 1'b0;
-        #1;
-        if (start_conv2d_engine !== 1'b1 || start_conv_gemm !== 1'b0 || error_unsupported_op !== 1'b0) begin
-            $display("  FAIL: Failed to trigger start_conv2d_engine!");
-            errors++;
-        end else begin
-            $display("  PASS: start_conv2d_engine pulsed high for 1 cycle.");
-        end
-
-        // TEST 3: TC-ERR-001 Unsupported Opcode Flags Sticky Error
-        $display("\n[TEST 3] TC-ERR-001: Unsupported Opcode Rejection");
-        active_desc.op_type = op_type_e'(4'hF); // Illegal/unsupported opcode
-        @(posedge clk);
-        start_pulse <= 1'b1;
-        @(posedge clk);
-        start_pulse <= 1'b0;
-        #1;
-        if (error_unsupported_op !== 1'b1 || start_conv_gemm !== 1'b0 || start_conv2d_engine !== 1'b0) begin
-            $display("  FAIL: error_unsupported_op failed to assert!");
-            errors++;
-        end else begin
-            $display("  PASS: error_unsupported_op pulsed and engines stayed inactive.");
-        end
+        check_dispatch(OP_CONV_GEMM,    1,0,0,0,0,0,0, "OP_CONV_GEMM");
+        check_dispatch(OP_CONV2D,       0,1,0,0,0,0,0, "OP_CONV2D");
+        check_dispatch(OP_MAXPOOL,      0,0,1,0,0,0,0, "OP_MAXPOOL");
+        check_dispatch(OP_SPPF,         0,0,1,0,0,0,0, "OP_SPPF");
+        check_dispatch(OP_LUT_SILU,     0,0,0,1,0,0,0, "OP_LUT_SILU");
+        check_dispatch(OP_RAW_EXPORT,   0,0,0,0,1,0,0, "OP_RAW_EXPORT");
+        check_dispatch(OP_SPLIT,        0,0,0,0,0,1,0, "OP_SPLIT");
+        check_dispatch(OP_CONCAT,       0,0,0,0,0,1,0, "OP_CONCAT");
+        check_dispatch(OP_UPSAMPLE,     0,0,0,0,0,1,0, "OP_UPSAMPLE");
+        check_dispatch(op_type_e'(4'hF),0,0,0,0,0,0,1, "ILLEGAL_0xF");
 
         $display("\n=================================================");
         if (errors == 0) begin

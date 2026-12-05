@@ -79,7 +79,7 @@ module csr_block (
 
     assign ctrl_irq_enable = reg_irq_enable;
 
-    // Sticky Errors with W1C Semantics
+    // Sticky Errors with W1C Semantics (new hardware error has priority over simultaneous W1C clear)
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             sticky_unsupported_op <= 1'b0;
@@ -87,17 +87,17 @@ module csr_block (
             sticky_shape_error    <= 1'b0;
             sticky_bsc_error      <= 1'b0;
         end else begin
-            if (err_unsupported_op) sticky_unsupported_op <= 1'b1;
-            if (err_axi_boundary)   sticky_axi_boundary   <= 1'b1;
-            if (err_shape)          sticky_shape_error    <= 1'b1;
-            if (err_bsc)            sticky_bsc_error      <= 1'b1;
-
             if (cs && we && (addr == REG_STATUS)) begin
                 if (wdata[2]) sticky_unsupported_op <= 1'b0;
                 if (wdata[4]) sticky_axi_boundary   <= 1'b0;
                 if (wdata[6]) sticky_shape_error    <= 1'b0;
                 if (wdata[8]) sticky_bsc_error      <= 1'b0;
             end
+
+            if (err_unsupported_op) sticky_unsupported_op <= 1'b1;
+            if (err_axi_boundary)   sticky_axi_boundary   <= 1'b1;
+            if (err_shape)          sticky_shape_error    <= 1'b1;
+            if (err_bsc)            sticky_bsc_error      <= 1'b1;
         end
     end
 

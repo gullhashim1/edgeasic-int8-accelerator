@@ -16,6 +16,7 @@ module addressing_operator_unit (
     input  logic [15:0]            dim_h,
     input  logic [15:0]            dim_w,
     input  logic [15:0]            dim_c,
+    input  logic [15:0]            src_c_stride,  // Source pixel channel stride (total channels per pixel in source)
     input  logic [15:0]            split_offset,  // Channel/byte offset for split
 
     output logic                   busy,
@@ -99,9 +100,9 @@ module addressing_operator_unit (
                             end
                         end
 
-                        // Split: base-plus-offset address translation
+                        // Split: strided channel-slice address translation
                         OP_SPLIT: begin
-                            mem_read_addr  <= src_base + split_offset + ((cur_h * dim_w + cur_w) * dim_c + cur_c);
+                            mem_read_addr  <= src_base + ((cur_h * dim_w + cur_w) * src_c_stride + split_offset + cur_c);
                             mem_write_addr <= dst_base + ((cur_h * dim_w + cur_w) * dim_c + cur_c);
                             mem_write_en   <= 1'b1;
 

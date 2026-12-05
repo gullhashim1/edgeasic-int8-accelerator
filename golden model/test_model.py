@@ -14,9 +14,11 @@ import numpy as np
 
 from edgeasic_model import (
     ActMode, Config, RoundMode, AccumulatorModel,
-    apply_activation, check_headroom, gemm_layer, max_safe_K,
-    pack_lanes, requantize, sat_signed, systolic_tile, unpack_lanes,
-    wrap_signed,
+    apply_activation, build_silu_lut, c2f_block, cbs_stack, check_headroom,
+    conv2d_layer, elementwise_add, elementwise_add_scalar, gemm_layer,
+    max_safe_K, maxpool2d, pack_lanes, pack_raw_export_nhwc, requantize,
+    sat_signed, sppf_pool_concat, systolic_tile, tensor_concat, tensor_split,
+    unpack_lanes, upsample_nearest_2x, wrap_signed,
 )
 
 cfg = Config()
@@ -156,6 +158,25 @@ acc = AccumulatorModel(cfg)
 acc.step([100] * 8, [100] * 8, 0, True, True)
 check("no false positive on small values", acc.report.events == 0)
 
+# Signed boundary width: -2^31 fits in 32 bits, while +2^31 and -(2^31 + 1) require 33
+acc = AccumulatorModel(cfg)
+acc.step([0] * 8, [-(1 << 31)] * 8, 1, True, True)
+check("INT32_MIN (-2^31) requires exactly 32 signed bits",
+      acc.report.required_width() == 32,
+      f"got {acc.report.required_width()}")
+
+acc = AccumulatorModel(cfg)
+acc.step([-1] * 8, [-(1 << 31)] * 8, 1, True, True)
+check("INT32_MIN - 1 requires 33 signed bits",
+      acc.report.required_width() == 33,
+      f"got {acc.report.required_width()}")
+
+acc = AccumulatorModel(cfg)
+acc.step([1] * 8, [(1 << 31) - 1] * 8, 1, True, True)
+check("INT32_MAX + 1 requires 33 signed bits",
+      acc.report.required_width() == 33,
+      f"got {acc.report.required_width()}")
+
 
 # ------------------------------------------------------------- headroom sizing
 print("\n[7] ACC_BUFF headroom analysis")
@@ -212,6 +233,115 @@ check("ReLU matches manual clip",
 emitted = sum(1 for b in res.beats if b["expected"] is not None)
 check("one emitted beat per output row", emitted == M * (N // cfg.ARRAY_N),
       f"got {emitted}")
+
+
+# ------------------------------------------------ Weeks 1-16 extended ops
+print("\n[9] Extended YOLOv8n Operators (Weeks 1-16)")
+
+# Partial-tile GEMM (M=5, K=11, N=6 -- non-multiples of 8)
+Ap = rng.integers(-64, 64, size=(5, 11), dtype=np.int64)
+Wp = rng.integers(-64, 64, size=(11, 6), dtype=np.int64)
+bp = rng.integers(-500, 500, size=(6,), dtype=np.int64)
+sp = np.full(6, 1 << 12, dtype=np.int64)
+shp = np.full(6, 16, dtype=np.int64)
+res_p = gemm_layer(Ap, Wp, bp, sp, shp, cfg)
+check("partial-tile GEMM (5x11x6) matches int64 reference", res_p.matches_reference)
+
+# Conv2D 3x3 stride 1 pad 1 and stride 2 pad 1 and 1x1
+x_img = rng.integers(-64, 64, size=(6, 6, 3), dtype=np.int8)
+w_3x3 = rng.integers(-64, 64, size=(3, 3, 3, 5), dtype=np.int8)
+b5 = rng.integers(-500, 500, size=(5,), dtype=np.int64)
+s5 = np.full(5, 1 << 12, dtype=np.int64)
+sh5 = np.full(5, 16, dtype=np.int64)
+c3_s1 = conv2d_layer(x_img, w_3x3, b5, s5, sh5, stride=1, pad=1, cfg=cfg)
+check("Conv2D 3x3 s1 p1 shape is (6,6,5)", c3_s1.out_nhwc.shape == (6, 6, 5))
+check("Conv2D 3x3 s1 p1 matches reference", c3_s1.layer.matches_reference)
+
+c3_s2 = conv2d_layer(x_img, w_3x3, b5, s5, sh5, stride=2, pad=1, cfg=cfg)
+check("Conv2D 3x3 s2 p1 shape is (3,3,5)", c3_s2.out_nhwc.shape == (3, 3, 5))
+
+w_1x1 = rng.integers(-64, 64, size=(1, 1, 3, 8), dtype=np.int8)
+c1 = conv2d_layer(x_img, w_1x1, np.zeros(8, dtype=np.int64),
+                  np.full(8, 1 << 12, dtype=np.int64), np.full(8, 16, dtype=np.int64),
+                  stride=1, pad=0, cfg=cfg)
+check("Conv2D 1x1 shape is (6,6,8)", c1.out_nhwc.shape == (6, 6, 8))
+
+# LUT-SiLU across all 256 INT8 codes + unloaded guard (A-LUT-001)
+silu_lut = build_silu_lut(in_scale=0.05, out_scale=0.05)
+check("SiLU LUT length is 256", len(silu_lut) == 256)
+check("SiLU(0) == 0", apply_activation(0, ActMode.LUT_SILU, cfg, silu_lut) == 0)
+check("SiLU(+100) > 0", apply_activation(100, ActMode.LUT_SILU, cfg, silu_lut) > 0)
+check("SiLU(-20) <= 0", apply_activation(-20, ActMode.LUT_SILU, cfg, silu_lut) <= 0)
+unloaded_raised = False
+try:
+    apply_activation(10, ActMode.LUT_SILU, cfg, silu_lut=None)
+except ValueError:
+    unloaded_raised = True
+check("A-LUT-001 unloaded SiLU raises ValueError", unloaded_raised)
+
+# MaxPool 2x2, 5x5, and SPPF
+mp_in = np.arange(-8, 8, dtype=np.int8).reshape(4, 4, 1)
+mp2 = maxpool2d(mp_in, pool_size=2, stride=2, pad=0)
+check("MaxPool 2x2 values exact", np.array_equal(mp2.reshape(-1), np.array([-3, -1, 5, 7], dtype=np.int8)))
+mp5 = maxpool2d(mp_in, pool_size=5, stride=1, pad=2)
+check("MaxPool 5x5 same-pad preserves shape", mp5.shape == (4, 4, 1) and int(mp5[2, 2, 0]) == 7)
+sppf_out = sppf_pool_concat(mp_in, pool_size=5, repeats=3)
+check("SPPF concat produces 4*C channels", sppf_out.shape == (4, 4, 4))
+
+# Addressing ops
+t_a = rng.integers(-128, 128, size=(2, 2, 4), dtype=np.int8)
+t_b = rng.integers(-128, 128, size=(2, 2, 4), dtype=np.int8)
+cat = tensor_concat([t_a, t_b])
+check("Concat + split roundtrip", np.array_equal(tensor_split(cat, 4, 4), t_b))
+up = upsample_nearest_2x(t_a)
+check("Upsample 2x shape and pixel replication", up.shape == (4, 4, 4) and np.array_equal(up[0, 0], up[1, 1]))
+
+# Elementwise dual-scale add + saturation
+check("Elementwise equal scale", elementwise_add_scalar(20, 30, 1 << 8, 1 << 8, 8) == 50)
+check("Elementwise mismatched scales", elementwise_add_scalar(40, 20, 1 << 7, 1 << 8, 8) == 40)
+check("Elementwise saturates high", elementwise_add_scalar(100, 100, 1 << 8, 1 << 8, 8) == 127)
+check("Elementwise saturates low", elementwise_add_scalar(-100, -100, 1 << 8, 1 << 8, 8) == -128)
+
+# 5-layer CBS stack
+cbs_layers = []
+for li in range(5):
+    cbs_layers.append({
+        "w": rng.integers(-32, 32, size=(1, 1, 8, 8), dtype=np.int8),
+        "bias": np.zeros(8, dtype=np.int64),
+        "scale": np.full(8, 1 << 12, dtype=np.int64),
+        "shift": np.full(8, 18, dtype=np.int64),
+        "stride": 1, "pad": 0, "act_mode": ActMode.LUT_SILU, "silu_lut": silu_lut,
+    })
+cbs_outs = cbs_stack(rng.integers(-64, 64, size=(4, 4, 8), dtype=np.int8), cbs_layers, cfg)
+check("5-layer CBS stack produces 5 intermediate tensors", len(cbs_outs) == 5 and cbs_outs[-1].shape == (4, 4, 8))
+
+# C2f block with 2 bottlenecks (residual shortcut enabled)
+def mk_conv(cin, cout, k=1, pad=0):
+    return {
+        "w": rng.integers(-32, 32, size=(k, k, cin, cout), dtype=np.int8),
+        "bias": np.zeros(cout, dtype=np.int64),
+        "scale": np.full(cout, 1 << 12, dtype=np.int64),
+        "shift": np.full(cout, 18, dtype=np.int64),
+        "stride": 1, "pad": pad, "act_mode": ActMode.LUT_SILU, "silu_lut": silu_lut,
+    }
+c2f_out = c2f_block(
+    rng.integers(-64, 64, size=(4, 4, 8), dtype=np.int8),
+    cv1=mk_conv(8, 8),
+    bottlenecks=[
+        {"cv1": mk_conv(4, 4, 3, 1), "cv2": mk_conv(4, 4, 3, 1), "shortcut": True,
+         "res_scale0": 1 << 7, "res_scale1": 1 << 7, "res_shift": 8},
+        {"cv1": mk_conv(4, 4, 3, 1), "cv2": mk_conv(4, 4, 3, 1), "shortcut": True,
+         "res_scale0": 1 << 7, "res_scale1": 1 << 7, "res_shift": 8},
+    ],
+    cv2=mk_conv(16, 8),
+    cfg=cfg,
+)
+check("C2f block output shape (4,4,8)", c2f_out.shape == (4, 4, 8))
+
+# Raw detection export 64-byte row alignment
+raw_t = rng.integers(-128, 128, size=(3, 5, 4), dtype=np.int8) # row = 20 bytes -> padded to 64
+packed = pack_raw_export_nhwc(raw_t, row_align=64)
+check("Raw export 64B row alignment", len(packed) == 3 * 64 and packed[20:64] == b"\x00" * 44)
 
 
 # ------------------------------------------------------------------- summary

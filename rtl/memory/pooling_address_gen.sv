@@ -40,6 +40,7 @@ module pooling_address_gen (
     state_e state;
 
     logic [15:0] cur_oh, cur_ow, cur_c;
+    logic [15:0] out_h_idx, out_w_idx;
     logic [2:0]  win_h, win_w;
 
     assign busy = (state != IDLE);
@@ -56,6 +57,8 @@ module pooling_address_gen (
             cur_oh             <= '0;
             cur_ow             <= '0;
             cur_c              <= '0;
+            out_h_idx          <= '0;
+            out_w_idx          <= '0;
             win_h              <= '0;
             win_w              <= '0;
         end else begin
@@ -70,6 +73,8 @@ module pooling_address_gen (
                         cur_oh      <= '0;
                         cur_ow      <= '0;
                         cur_c       <= '0;
+                        out_h_idx   <= '0;
+                        out_w_idx   <= '0;
                         win_h       <= '0;
                         win_w       <= '0;
                         mem_read_en <= 1'b1;
@@ -95,7 +100,7 @@ module pooling_address_gen (
 
                 WRITE_DRAIN: begin
                     mem_write_en   <= 1'b1;
-                    mem_write_addr <= dst_base + ((cur_oh * (in_w / pool_size) + cur_ow) * in_c + cur_c);
+                    mem_write_addr <= dst_base + ((out_h_idx * (in_w / pool_size) + out_w_idx) * in_c + cur_c);
 
                     // Step across channels and spatial output points
                     win_h <= '0;
@@ -107,13 +112,16 @@ module pooling_address_gen (
                     end else begin
                         cur_c <= '0;
                         if (cur_ow + pool_size < in_w) begin
-                            cur_ow <= cur_ow + pool_size;
-                            state  <= GEN_WINDOW;
+                            cur_ow    <= cur_ow + pool_size;
+                            out_w_idx <= out_w_idx + 1'b1;
+                            state     <= GEN_WINDOW;
                         end else begin
-                            cur_ow <= '0;
+                            cur_ow    <= '0;
+                            out_w_idx <= '0;
                             if (cur_oh + pool_size < in_h) begin
-                                cur_oh <= cur_oh + pool_size;
-                                state  <= GEN_WINDOW;
+                                cur_oh    <= cur_oh + pool_size;
+                                out_h_idx <= out_h_idx + 1'b1;
+                                state     <= GEN_WINDOW;
                             end else begin
                                 state <= FINISH;
                             end

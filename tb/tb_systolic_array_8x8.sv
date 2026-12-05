@@ -11,7 +11,6 @@ module tb_systolic_array_8x8;
     logic [ARRAY_N-1:0] wgt_load;
     logic signed [ARRAY_N*ACT_W-1:0] act_in_bus;
     logic signed [ARRAY_N*WGT_W-1:0] wgt_in_bus;
-    logic signed [ARRAY_N*ACC_W-1:0] psum_in_bus;
     logic signed [ARRAY_N*ACC_W-1:0] psum_out_bus;
     logic signed [ARRAY_N*ACT_W-1:0] act_out_bus;
 
@@ -25,7 +24,6 @@ module tb_systolic_array_8x8;
     .wgt_load(wgt_load),
     .act_in_bus(act_in_bus),
     .wgt_in_bus(wgt_in_bus),
-    .psum_in_bus(psum_in_bus),
     .psum_out_bus(psum_out_bus),
     .act_out_bus(act_out_bus)
 
@@ -42,7 +40,6 @@ always #5 clk = ~clk;
     wgt_load = '0;
     act_in_bus ='0;
     wgt_in_bus = '0;
-    psum_in_bus = '0;
 
     repeat(2) @(posedge clk);
 
@@ -85,9 +82,7 @@ endtask
 task automatic apply_activation_vector;
 
 input int sign_val;
-input int psum_seed;
     begin
-        psum_in_bus = '0;
         act_in_bus = '0;
 
         for (int row=0;row<ARRAY_N;row=row+1)
@@ -96,11 +91,6 @@ input int psum_seed;
         end
 
         $display("APPLIED activation vector with sign = %0d", sign_val);
-
-        for (int col=0;col<ARRAY_N;col=col+1)
-        begin
-            psum_in_bus[col*ACC_W+:ACC_W] = psum_seed;
-        end
 
     end
 endtask
@@ -176,7 +166,6 @@ initial begin
     wgt_load ='0;
     act_in_bus = '0;
     wgt_in_bus = '0;
-    psum_in_bus = '0;
     errors = 0;
 
     #20;
@@ -194,7 +183,7 @@ initial begin
     for (int row=0; row<ARRAY_N; row=row+1) begin
         load_weight_row(row, {ARRAY_N{8'sd2}});
     end
-    apply_activation_vector(1,0); // feeds 1, 2, ..., 8
+    apply_activation_vector(1); // feeds 1, 2, ..., 8
     run_compute_cycles(20);
     check_all_outputs_equal(32'sd72); // 36 * 2 = 72
 
@@ -206,7 +195,7 @@ initial begin
     for (int row=0; row<ARRAY_N; row=row+1) begin
         load_weight_row(row, {ARRAY_N{-8'sd2}});
     end
-    apply_activation_vector(1,0); // feeds -1, -2, ..., -8
+    apply_activation_vector(1); // feeds +1, +2, ..., +8
     run_compute_cycles(20);
     check_all_outputs_equal(-32'sd72); // 36 * -2 = -72
 
@@ -218,7 +207,7 @@ initial begin
     for (int row=0; row<ARRAY_N; row=row+1) begin
         load_weight_row(row, {ARRAY_N{8'sd2}});
     end
-    apply_activation_vector(-1,0); // feeds -1, -2, ..., -8
+    apply_activation_vector(-1); // feeds -1, -2, ..., -8
     run_compute_cycles(20);
     check_all_outputs_equal(-32'sd72); // -36 * 2 = -72
 
@@ -230,7 +219,7 @@ initial begin
     for (int row=0; row<ARRAY_N; row=row+1) begin
         load_weight_row(row, {ARRAY_N{-8'sd2}});
     end
-    apply_activation_vector(-1,0); // feeds -1, -2, ..., -8
+    apply_activation_vector(-1); // feeds -1, -2, ..., -8
     run_compute_cycles(20);
     check_all_outputs_equal(32'sd72); // -36 * -2 = 72
 
@@ -245,24 +234,22 @@ initial begin
         row_we=row+1;
         load_weight_row(row, {ARRAY_N{row_we}});
     end
-    apply_activation_vector(1,0);
+    apply_activation_vector(1);
     run_compute_cycles(20);
     check_all_outputs_equal(32'sd204);
 
     reset_dut();
 
     // ==========================================
-    // TEST 6: psum added
+    // TEST 6: Worst-case INT8*INT8 tile (-128 * -128 * 8 = 131072) without wrap
     // ==========================================
-    $display("\n--- TEST 6:PSUM ADDED ---");
+    $display("\n--- TEST 6: WORST-CASE TILE (-128 * -128 * 8) ---");
     for(int row=0;row<ARRAY_N;row=row+1) begin
-        logic signed  [WGT_W-1:0] row_we;
-        row_we=row+1;
-        load_weight_row(row, {ARRAY_N{row_we}});
+        load_weight_row(row, {ARRAY_N{-8'sd128}});
     end
-    apply_activation_vector(1,100);
+    act_in_bus = {ARRAY_N{-8'sd128}};
     run_compute_cycles(20);
-    check_all_outputs_equal(32'sd304);
+    check_all_outputs_equal(32'sd131072);
 
     // ==========================================
     // TEST 7: Registered act_out Propagation
@@ -272,7 +259,6 @@ initial begin
 
     // Clear inputs and set row 0 to 5
     act_in_bus = '0;
-    psum_in_bus = '0;
     act_in_bus[0*ACT_W +: ACT_W] = 8'sd5;
 
     // Immediate check: Output should not be 5 yet (proving registered delay)
@@ -307,7 +293,7 @@ initial begin
     wgt_in_bus = {ARRAY_N{-8'sd7}};
     wgt_load = '0;
 
-    apply_activation_vector(1,0);
+    apply_activation_vector(1);
     run_compute_cycles(20);
     check_all_outputs_equal(32'sd204);
 

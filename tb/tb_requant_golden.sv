@@ -5,7 +5,7 @@ import types_pkg::*;
 
 module tb_requant_golden;
 
-    localparam int MAX_BEATS = 20000;
+    localparam int VEC_BEATS = 5000;
 
     logic clk;
     logic rst_n;
@@ -23,13 +23,13 @@ module tb_requant_golden;
     logic [ACC_ADDR_W-1:0] out_acc_addr;
     logic signed [ARRAY_N*OUT_W-1:0] out_data_bus;
 
-    // Stimulus & Expected Memory Arrays
-    logic [ARRAY_N*ACC_BUFF-1:0] stim_acc   [0:MAX_BEATS-1];
-    logic [ARRAY_N*SCALE_W-1:0]  stim_scale [0:MAX_BEATS-1];
-    logic [ARRAY_N*SHIFT_W-1:0]  stim_shift [0:MAX_BEATS-1];
-    logic [15:0]                 stim_ctrl  [0:MAX_BEATS-1];
-    logic [3:0]                  exp_valid  [0:MAX_BEATS-1];
-    logic [ARRAY_N*OUT_W-1:0]    exp_out    [0:MAX_BEATS-1];
+    // Stimulus & Expected Memory Arrays (sized exactly to VEC_BEATS -- Risk R8 fix)
+    logic [ARRAY_N*ACC_BUFF-1:0] stim_acc   [0:VEC_BEATS-1];
+    logic [ARRAY_N*SCALE_W-1:0]  stim_scale [0:VEC_BEATS-1];
+    logic [ARRAY_N*SHIFT_W-1:0]  stim_shift [0:VEC_BEATS-1];
+    logic [15:0]                 stim_ctrl  [0:VEC_BEATS-1];
+    logic [3:0]                  exp_valid  [0:VEC_BEATS-1];
+    logic [ARRAY_N*OUT_W-1:0]    exp_out    [0:VEC_BEATS-1];
 
     requant dut (
         .clk(clk),
@@ -76,9 +76,13 @@ module tb_requant_golden;
         $display("STARTING REQUANT & ACTIVATION GOLDEN REGRESSION");
         $display("============================================================");
 
-        for (int i = 0; i < 5000; i++) begin
+        for (int i = 0; i < VEC_BEATS; i++) begin
             logic [15:0] ctrl;
             ctrl = stim_ctrl[i];
+            if (^ctrl === 1'bx) begin
+                $display("[ERROR Beat %0d] Uninitialized vector entry (X detected)!", i);
+                mismatches++;
+            end
 
             enable      = ctrl[15];
             in_valid    = ctrl[14];

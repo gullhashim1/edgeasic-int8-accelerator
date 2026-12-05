@@ -6,19 +6,21 @@ import types_pkg::*;
 
 module tb_pooling_address_gen;
 
-    logic              clk;
-    logic              rst_n;
-    logic              start;
-    logic [2:0]        pool_size;
-    logic [15:0]       in_h, in_w, in_c;
+    logic                  clk;
+    logic                  rst_n;
+    logic                  start;
+    logic [2:0]            pool_size;
+    logic [15:0]           in_h, in_w, in_c;
     logic [AXI_ADDR_W-1:0] src_base, dst_base;
 
-    logic              busy, done;
-    logic              mem_read_en;
+    logic                  busy, done;
+    logic                  mem_read_en;
     logic [AXI_ADDR_W-1:0] mem_read_addr;
-    logic              mem_write_en;
+    logic                  mem_write_en;
     logic [AXI_ADDR_W-1:0] mem_write_addr;
-    logic              window_last_sample;
+    logic                  window_last_sample;
+
+    int errors = 0;
 
     always #2.5 clk = ~clk;
 
@@ -41,11 +43,62 @@ module tb_pooling_address_gen;
         .window_last_sample (window_last_sample)
     );
 
+    task automatic run_pool_case(
+        input logic [2:0]  p_size,
+        input logic [15:0] h,
+        input logic [15:0] w,
+        input logic [15:0] c,
+        input string       label
+    );
+        int wr_count;
+        int exp_writes;
+        logic [AXI_ADDR_W-1:0] exp_addr;
+        begin
+            pool_size  = p_size;
+            in_h       = h;
+            in_w       = w;
+            in_c       = c;
+            src_base   = 64'h1000;
+            dst_base   = 64'h2000;
+            wr_count   = 0;
+            exp_writes = (h / p_size) * (w / p_size) * c;
+
+            @(negedge clk);
+            start = 1'b1;
+            @(posedge clk);
+            @(negedge clk);
+            start = 1'b0;
+
+            while (!done) begin
+                @(posedge clk);
+                #1;
+                if (mem_write_en) begin
+                    exp_addr = dst_base + wr_count;
+                    if (mem_write_addr !== exp_addr) begin
+                        $display("  FAIL [%s]: write #%0d expected addr 0x%0X, got 0x%0X",
+                                 label, wr_count, exp_addr, mem_write_addr);
+                        errors++;
+                    end
+                    wr_count++;
+                end
+            end
+
+            if (wr_count !== exp_writes) begin
+                $display("  FAIL [%s]: expected %0d writes, observed %0d",
+                         label, exp_writes, wr_count);
+                errors++;
+            end else begin
+                $display("  PASS [%s]: %0d contiguous output write addresses verified.",
+                         label, wr_count);
+            end
+        end
+    endtask
+
     initial begin
         clk       = 0;
         rst_n     = 0;
         start     = 0;
-        pool_size = 3'd2; // 2x2 pooling
+        pool_size = 3'd2;
         in_h      = 16'd4;
         in_w      = 16'd4;
         in_c      = 16'd1;
@@ -55,22 +108,16 @@ module tb_pooling_address_gen;
         #10 rst_n = 1;
         #10;
 
-        @(posedge clk);
-        start <= 1'b1;
-        @(posedge clk);
-        start <= 1'b0;
+        // 2x2 pooling over 4x4x1 -> contiguous byte offsets 0, 1, 2, 3
+        run_pool_case(3'd2, 16'd4, 16'd4, 16'd1, "TC-POOL-001 4x4x1 2x2");
+        // 2x2 pooling over 4x4x2 -> contiguous byte offsets 0..7
+        run_pool_case(3'd2, 16'd4, 16'd4, 16'd2, "TC-POOL-002 4x4x2 2x2");
 
-        // Await completion with timeout guard
-        fork
-            begin
-                @(posedge done);
-                $display("[PASS] TC-POOL-001: Pooling address generator completed 2x2 grid traversal bit-accurately!");
-            end
-            begin
-                #2000;
-                $display("[FAIL] Timeout waiting for pooling address generator to complete!");
-            end
-        join_any
+        if (errors == 0) begin
+            $display("[PASS] ALL POOLING ADDRESS GENERATOR TESTS PASSED! (0 ERRORS)");
+        end else begin
+            $display("[FAIL] POOLING ADDRESS GENERATOR FAILED WITH %0d ERROR(S)", errors);
+        end
 
         #20 $finish;
     end
