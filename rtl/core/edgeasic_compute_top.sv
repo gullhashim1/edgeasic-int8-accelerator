@@ -57,22 +57,22 @@ module edgeasic_compute_top (
     output logic [$clog2(ARRAY_N)-1:0]        wgt_rd_row,
     input  logic signed [ARRAY_N*WGT_W-1:0]   wgt_rd_data,
 
-    // Per-Channel Bias, Scale & Shift Lookup (combinational by output channel base)
-    output logic [CHAN_W-1:0]                 bias_chan_base,
+    // Per-Channel Bias, Scale & Shift Lookup (full 16-bit output channel base, supports N > 256)
+    output logic [15:0]                       bias_chan_base,
     input  logic signed [ARRAY_N*BIAS_W-1:0]  bias_in_bus,
-    output logic [CHAN_W-1:0]                 quant_chan_base,
+    output logic [15:0]                       quant_chan_base,
     input  logic [ARRAY_N*SCALE_W-1:0]        scale_in_bus,
     input  logic [ARRAY_N*SHIFT_W-1:0]        shift_in_bus,
 
     // Residual Branch Operand Lookup (aligned with drain output (out_m_idx, out_n_base))
     output logic [15:0]                       res_req_m,
-    output logic [CHAN_W-1:0]                 res_req_n_base,
+    output logic [15:0]                       res_req_n_base,
     input  logic signed [ARRAY_N*OUT_W-1:0]   res_in_bus,
 
     // Drained INT8 Output Stream
     output logic                              out_valid,
     output logic [15:0]                       out_m_idx,
-    output logic [CHAN_W-1:0]                 out_n_base,
+    output logic [15:0]                       out_n_base,
     output logic [ACC_ADDR_W-1:0]             out_acc_addr,
     output logic [ARRAY_N-1:0]                out_lane_valid,
     output logic [TENSOR_ID_W-1:0]            out_dst_tensor_id,
@@ -250,53 +250,67 @@ module edgeasic_compute_top (
     // =========================================================================
     pipe_meta_t  arr_meta_pipe  [0:ARRAY_N-1];
     logic [15:0] arr_m_pipe     [0:ARRAY_N-1];
+    logic [15:0] arr_n_pipe     [0:ARRAY_N-1];
 
     pipe_meta_t  sddu_meta_pipe [0:SDDU_DELAY-1];
     logic [15:0] sddu_m_pipe    [0:SDDU_DELAY-1];
+    logic [15:0] sddu_n_pipe    [0:SDDU_DELAY-1];
 
     pipe_meta_t  acc_s1_meta;
     logic [15:0] acc_s1_m;
+    logic [15:0] acc_s1_n;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             for (int i = 0; i < ARRAY_N; i++) begin
                 arr_meta_pipe[i] <= '0;
                 arr_m_pipe[i]    <= '0;
+                arr_n_pipe[i]    <= '0;
             end
             for (int i = 0; i < SDDU_DELAY; i++) begin
                 sddu_meta_pipe[i] <= '0;
                 sddu_m_pipe[i]    <= '0;
+                sddu_n_pipe[i]    <= '0;
             end
             acc_s1_meta <= '0;
             acc_s1_m    <= '0;
+            acc_s1_n    <= '0;
         end else if (soft_reset) begin
             for (int i = 0; i < ARRAY_N; i++) begin
                 arr_meta_pipe[i] <= '0;
                 arr_m_pipe[i]    <= '0;
+                arr_n_pipe[i]    <= '0;
             end
             for (int i = 0; i < SDDU_DELAY; i++) begin
                 sddu_meta_pipe[i] <= '0;
                 sddu_m_pipe[i]    <= '0;
+                sddu_n_pipe[i]    <= '0;
             end
             acc_s1_meta <= '0;
             acc_s1_m    <= '0;
+            acc_s1_n    <= '0;
         end else if (pipe_enable) begin
             arr_meta_pipe[0] <= seq_meta;
             arr_m_pipe[0]    <= cur_m;
+            arr_n_pipe[0]    <= tile_n_base;
             for (int i = 1; i < ARRAY_N; i++) begin
                 arr_meta_pipe[i] <= arr_meta_pipe[i-1];
                 arr_m_pipe[i]    <= arr_m_pipe[i-1];
+                arr_n_pipe[i]    <= arr_n_pipe[i-1];
             end
 
             sddu_meta_pipe[0] <= arr_meta_pipe[ARRAY_N-1];
             sddu_m_pipe[0]    <= arr_m_pipe[ARRAY_N-1];
+            sddu_n_pipe[0]    <= arr_n_pipe[ARRAY_N-1];
             for (int i = 1; i < SDDU_DELAY; i++) begin
                 sddu_meta_pipe[i] <= sddu_meta_pipe[i-1];
                 sddu_m_pipe[i]    <= sddu_m_pipe[i-1];
+                sddu_n_pipe[i]    <= sddu_n_pipe[i-1];
             end
 
             acc_s1_meta <= sddu_meta_pipe[SDDU_DELAY-1];
             acc_s1_m    <= sddu_m_pipe[SDDU_DELAY-1];
+            acc_s1_n    <= sddu_n_pipe[SDDU_DELAY-1];
         end
     end
 
@@ -339,8 +353,8 @@ module edgeasic_compute_top (
         .out_acc_addr    (sddu_out_acc_addr)
     );
 
-    // Bias channel lookup aligned with SDDU exit (accum Stage 1 input)
-    assign bias_chan_base = sddu_meta_pipe[SDDU_DELAY-1].out_chan_base;
+    // Bias channel lookup aligned with SDDU exit (full 16-bit channel base)
+    assign bias_chan_base = sddu_n_pipe[SDDU_DELAY-1];
 
     logic                               buf_read_en;
     logic [ACC_ADDR_W-1:0]              buf_read_addr;
@@ -391,7 +405,7 @@ module edgeasic_compute_top (
     // =========================================================================
     // 5. Drain Path: Requant -> LUT-SiLU Activation -> Elementwise Residual Add
     // =========================================================================
-    assign quant_chan_base = acc_s1_meta.out_chan_base;
+    assign quant_chan_base = acc_s1_n;
 
     logic                            req_out_valid;
     logic [ACC_ADDR_W-1:0]           req_out_addr;
@@ -441,7 +455,7 @@ module edgeasic_compute_top (
     );
 
     assign res_req_m      = acc_s1_m;
-    assign res_req_n_base = acc_s1_meta.out_chan_base;
+    assign res_req_n_base = acc_s1_n;
 
     elementwise_unit u_elemwise (
         .clk              (clk),
@@ -465,7 +479,7 @@ module edgeasic_compute_top (
     );
 
     assign out_m_idx        = acc_s1_m;
-    assign out_n_base       = acc_s1_meta.out_chan_base;
+    assign out_n_base       = acc_s1_n;
     assign writeback_active = out_valid;
 
 endmodule

@@ -203,6 +203,89 @@ module tb_tile_sequencer;
         end
         @(negedge clk); start = 1'b0;
 
+        // Boundary Test 1: N = 257 output channels (verifies tile_n_base reaches 256 with mask 0x01)
+        begin
+            logic saw_n256;
+            int   n257_beats;
+            saw_n256   = 1'b0;
+            n257_beats = 0;
+            dim_m = 16'd1; dim_n = 16'd257; dim_k = 16'd8;
+            partial_tile_en = 1'b1; dst_tensor_id = 4'd3;
+            @(negedge clk); start = 1'b1;
+            @(posedge clk);
+            @(negedge clk); start = 1'b0;
+
+            while (!done) begin
+                #1;
+                if (meta_out.valid) begin
+                    n257_beats++;
+                    if (tile_n_base == 16'd256) begin
+                        saw_n256 = 1'b1;
+                        if (meta_out.lane_valid !== 8'b0000_0001) begin
+                            $display("  FAIL [TC-SEQ-N257] At tile_n_base=256 expected mask 00000001, got %08b",
+                                     meta_out.lane_valid);
+                            errors++;
+                        end
+                    end
+                end
+                @(posedge clk);
+            end
+
+            if (!saw_n256 || n257_beats !== 33) begin
+                $display("  FAIL [TC-SEQ-N257] saw_n256=%0b beats=%0d (expected 33)", saw_n256, n257_beats);
+                errors++;
+            end else begin
+                $display("  PASS [TC-SEQ-N257]: N=257 completed 33 N-tiles reaching tile_n_base=256 with mask 0x01.");
+            end
+        end
+
+        // Boundary Test 2: K = 65,535 (verifies final tile at 65,528 asserts k_tile_last and terminates without wrap)
+        begin
+            int   kmax_beats;
+            int   kmax_first_cnt;
+            int   kmax_last_cnt;
+            int   guard_cycles;
+            logic saw_k65528;
+            kmax_beats     = 0;
+            kmax_first_cnt = 0;
+            kmax_last_cnt  = 0;
+            guard_cycles   = 0;
+            saw_k65528     = 1'b0;
+
+            dim_m = 16'd1; dim_n = 16'd8; dim_k = 16'd65535;
+            partial_tile_en = 1'b1; dst_tensor_id = 4'd4;
+            @(negedge clk); start = 1'b1;
+            @(posedge clk);
+            @(negedge clk); start = 1'b0;
+
+            while (!done && guard_cycles < 300000) begin
+                #1;
+                if (meta_out.valid) begin
+                    kmax_beats++;
+                    if (meta_out.k_tile_first) kmax_first_cnt++;
+                    if (meta_out.k_tile_last)  kmax_last_cnt++;
+                    if (tile_k_base == 16'd65528) begin
+                        saw_k65528 = 1'b1;
+                        if (!meta_out.k_tile_last || k_lane_valid !== 8'b0111_1111) begin
+                            $display("  FAIL [TC-SEQ-KMAX] At tile_k_base=65528: k_last=%0b k_mask=%08b",
+                                     meta_out.k_tile_last, k_lane_valid);
+                            errors++;
+                        end
+                    end
+                end
+                @(posedge clk);
+                guard_cycles++;
+            end
+
+            if (!done || !saw_k65528 || kmax_beats !== 8192 || kmax_first_cnt !== 1 || kmax_last_cnt !== 1) begin
+                $display("  FAIL [TC-SEQ-KMAX] done=%0b saw_65528=%0b beats=%0d first=%0d last=%0d cycles=%0d",
+                         done, saw_k65528, kmax_beats, kmax_first_cnt, kmax_last_cnt, guard_cycles);
+                errors++;
+            end else begin
+                $display("  PASS [TC-SEQ-KMAX]: K=65,535 completed all 8,192 K-tiles (final 65,528 mask 0x7F) and asserted done.");
+            end
+        end
+
         if (errors == 0) begin
             $display("ALL TILE SEQUENCER & WEIGHT-LOAD TESTS PASSED! (0 ERRORS)");
         end else begin

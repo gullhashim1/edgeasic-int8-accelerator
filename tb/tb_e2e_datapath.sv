@@ -51,18 +51,18 @@ module tb_e2e_datapath;
     logic [$clog2(ARRAY_N)-1:0]        wgt_rd_row;
     logic signed [ARRAY_N*WGT_W-1:0]   wgt_rd_data;
 
-    logic [CHAN_W-1:0]                 bias_chan_base, quant_chan_base;
+    logic [15:0]                       bias_chan_base, quant_chan_base;
     logic signed [ARRAY_N*BIAS_W-1:0]  bias_in_bus;
     logic [ARRAY_N*SCALE_W-1:0]        scale_in_bus;
     logic [ARRAY_N*SHIFT_W-1:0]        shift_in_bus;
 
     logic [15:0]                       res_req_m;
-    logic [CHAN_W-1:0]                 res_req_n_base;
+    logic [15:0]                       res_req_n_base;
     logic signed [ARRAY_N*OUT_W-1:0]   res_in_bus;
 
     logic                              out_valid;
     logic [15:0]                       out_m_idx;
-    logic [CHAN_W-1:0]                 out_n_base;
+    logic [15:0]                       out_n_base;
     logic [ACC_ADDR_W-1:0]             out_acc_addr;
     logic [ARRAY_N-1:0]                out_lane_valid;
     logic [TENSOR_ID_W-1:0]            out_dst_tensor_id;
@@ -86,15 +86,15 @@ module tb_e2e_datapath;
     int errors = 0;
     int drain_beats = 0;
 
-    // On-chip testbench tensor buffers
-    logic signed [ACT_W-1:0]  act_buf   [0:1023];
-    logic signed [WGT_W-1:0]  wgt_buf   [0:1023];
-    logic signed [OUT_W-1:0]  res_buf   [0:1023];
-    logic signed [OUT_W-1:0]  out_buf   [0:1023];
-    logic signed [OUT_W-1:0]  exp_buf   [0:1023];
-    logic signed [BIAS_W-1:0] bias_buf  [0:63];
-    logic [SCALE_W-1:0]       scale_buf [0:63];
-    logic [SHIFT_W-1:0]       shift_buf [0:63];
+    // On-chip testbench tensor buffers (sized to cover N=257 wide-channel regression)
+    logic signed [ACT_W-1:0]  act_buf   [0:2047];
+    logic signed [WGT_W-1:0]  wgt_buf   [0:4095];
+    logic signed [OUT_W-1:0]  res_buf   [0:2047];
+    logic signed [OUT_W-1:0]  out_buf   [0:2047];
+    logic signed [OUT_W-1:0]  exp_buf   [0:2047];
+    logic signed [BIAS_W-1:0] bias_buf  [0:511];
+    logic [SCALE_W-1:0]       scale_buf [0:511];
+    logic [SHIFT_W-1:0]       shift_buf [0:511];
     logic signed [OUT_W-1:0]  lut0_mem  [0:LUT_DEPTH-1];
     logic signed [OUT_W-1:0]  lut1_mem  [0:LUT_DEPTH-1];
 
@@ -620,6 +620,45 @@ module tb_e2e_datapath;
             end
         end
         $display("  PASS [TC-HEAD-003 P5]: 64-byte raw export verified.");
+
+        // ----------------------------------------------------------------
+        // 8. TC-N257: Wide Output Channels (N=257 > 256) No 8-Bit Channel Wrap
+        //    Verifies channel 256 uses its own bias/scale/output slot without
+        //    wrapping onto channel 0.
+        // ----------------------------------------------------------------
+        begin
+            int ch;
+            // M=2, K=8, N=257:
+            // Row 0 activations = [1, 0, ..., 0], Row 1 = [2, 0, ..., 0]
+            // Weight W[0][ch] = 1 for ch < 256, W[0][256] = 3; W[1..7][*] = 0
+            // Bias[0] = 10, Bias[256] = 90, Bias[ch] = ch % 50 for 1..255
+            // Scale = 1, Shift = 0 (direct identity requant -> INT8)
+            for (int i = 0; i < 16; i++) act_buf[i] = 8'sd0;
+            act_buf[0] = 8'sd1;
+            act_buf[8] = 8'sd2;
+            for (int r = 0; r < 8; r++) begin
+                for (ch = 0; ch < 257; ch++) begin
+                    if (r == 0) begin
+                        wgt_buf[r * 257 + ch] = (ch == 256) ? 8'sd3 : 8'sd1;
+                    end else begin
+                        wgt_buf[r * 257 + ch] = 8'sd0;
+                    end
+                end
+            end
+            for (ch = 0; ch < 257; ch++) begin
+                if (ch == 0)        bias_buf[ch] = 32'sd10;
+                else if (ch == 256) bias_buf[ch] = 32'sd90;
+                else                bias_buf[ch] = 32'(ch % 50);
+                scale_buf[ch] = 24'd1;
+                shift_buf[ch] = 8'd0;
+                // Expected: row 0 = 1*W[0][ch] + bias[ch], row 1 = 2*W[0][ch] + bias[ch]
+                exp_buf[0 * 257 + ch] = 8'(1 * wgt_buf[ch] + bias_buf[ch]);
+                exp_buf[1 * 257 + ch] = 8'(2 * wgt_buf[ch] + bias_buf[ch]);
+            end
+
+            run_layer(2, 257, 8, OP_CONV_GEMM, ACT_NONE, 1'b1, 1'b0, 0, 0, 0, 1'b0, 4'd14, 1'b0);
+            verify_output(2 * 257, "TC-N257 Wide Output Channels (N=257, ch256 != ch0)");
+        end
 
         $display("============================================================");
         if (errors == 0) begin

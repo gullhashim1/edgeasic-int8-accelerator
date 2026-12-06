@@ -78,19 +78,19 @@ module tile_sequencer #(
     assign compute_streaming = (state == STREAM_M) || (state == DRAIN_TILE);
     assign cur_m             = tile_m_base + m_row_off;
 
-    // Combinational dynamic metadata & partial-tile lane masks
+    // Combinational dynamic metadata & partial-tile lane masks (17-bit bounds prevent 16-bit wrap at 65,535)
     always_comb begin
         is_k_first    = (tile_k_base == 16'd0);
-        is_k_last     = ((tile_k_base + 16'(ARRAY_N)) >= cfg_k);
+        is_k_last     = (({1'b0, tile_k_base} + 17'(ARRAY_N)) >= {1'b0, cfg_k});
         row_in_bounds = (cur_m < cfg_m);
 
         for (int c = 0; c < ARRAY_N; c++) begin
             if (cfg_partial_en) begin
-                n_lane_mask[c] = row_in_bounds && ((tile_n_base + 16'(c)) < cfg_n);
+                n_lane_mask[c] = row_in_bounds && (({1'b0, tile_n_base} + 17'(c)) < {1'b0, cfg_n});
             end else begin
                 n_lane_mask[c] = 1'b1;
             end
-            k_lane_mask[c] = ((tile_k_base + 16'(c)) < cfg_k);
+            k_lane_mask[c] = (({1'b0, tile_k_base} + 17'(c)) < {1'b0, cfg_k});
         end
 
         m_row_valid  = (state == STREAM_M) && row_in_bounds;
@@ -110,16 +110,6 @@ module tile_sequencer #(
         // MAC active excludes masked M/N edges and zero-padded K lanes (A-PERF-001)
         mac_active = (state == STREAM_M) && enable && row_in_bounds &&
                      (|n_lane_mask) && (|k_lane_mask);
-    end
-
-    // Helper: end of current M block (padded up to ARRAY_N multiple if partial_tile_en=0, or exact dim_m)
-    logic [15:0] next_m_end;
-    always_comb begin
-        if (tile_m_base + 16'(M_BLOCK_SIZE) < cfg_m) begin
-            next_m_end = tile_m_base + 16'(M_BLOCK_SIZE);
-        end else begin
-            next_m_end = cfg_m;
-        end
     end
 
     always_ff @(posedge clk or negedge rst_n) begin
@@ -187,7 +177,7 @@ module tile_sequencer #(
 
                 STREAM_M: begin
                     if (enable) begin
-                        if ((tile_m_base + m_row_off + 16'd1) < m_block_end) begin
+                        if (({1'b0, tile_m_base} + {1'b0, m_row_off} + 17'd1) < {1'b0, m_block_end}) begin
                             m_row_off <= m_row_off + 16'd1;
                         end else begin
                             drain_cnt <= 8'd0;
@@ -201,20 +191,20 @@ module tile_sequencer #(
                         if (drain_cnt + 8'd1 < 8'(DRAIN_CYCLES)) begin
                             drain_cnt <= drain_cnt + 8'd1;
                         end else begin
-                            // Advance K sub-tile -> N tile -> M block
-                            if (tile_k_base + 16'(ARRAY_N) < cfg_k) begin
+                            // Advance K sub-tile -> N tile -> M block (17-bit comparisons avoid 16-bit wrap)
+                            if (({1'b0, tile_k_base} + 17'(ARRAY_N)) < {1'b0, cfg_k}) begin
                                 tile_k_base <= tile_k_base + 16'(ARRAY_N);
                                 state       <= REQ_WGT;
                             end else begin
                                 tile_k_base <= 16'd0;
-                                if (tile_n_base + 16'(ARRAY_N) < cfg_n) begin
+                                if (({1'b0, tile_n_base} + 17'(ARRAY_N)) < {1'b0, cfg_n}) begin
                                     tile_n_base <= tile_n_base + 16'(ARRAY_N);
                                     state       <= REQ_WGT;
                                 end else begin
                                     tile_n_base <= 16'd0;
-                                    if (tile_m_base + 16'(M_BLOCK_SIZE) < cfg_m) begin
+                                    if (({1'b0, tile_m_base} + 17'(M_BLOCK_SIZE)) < {1'b0, cfg_m}) begin
                                         tile_m_base <= tile_m_base + 16'(M_BLOCK_SIZE);
-                                        if (tile_m_base + 16'(2 * M_BLOCK_SIZE) < cfg_m) begin
+                                        if (({1'b0, tile_m_base} + 17'(2 * M_BLOCK_SIZE)) < {1'b0, cfg_m}) begin
                                             m_block_end <= tile_m_base + 16'(2 * M_BLOCK_SIZE);
                                         end else begin
                                             m_block_end <= cfg_m;

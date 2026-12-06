@@ -60,20 +60,20 @@ module edgeasic_top (
     output logic [$clog2(ARRAY_N)-1:0]        wgt_rd_row,
     input  logic signed [ARRAY_N*WGT_W-1:0]   wgt_rd_data,
 
-    output logic [CHAN_W-1:0]                 bias_chan_base,
+    output logic [15:0]                       bias_chan_base,
     input  logic signed [ARRAY_N*BIAS_W-1:0]  bias_in_bus,
-    output logic [CHAN_W-1:0]                 quant_chan_base,
+    output logic [15:0]                       quant_chan_base,
     input  logic [ARRAY_N*SCALE_W-1:0]        scale_in_bus,
     input  logic [ARRAY_N*SHIFT_W-1:0]        shift_in_bus,
 
     output logic [15:0]                       res_req_m,
-    output logic [CHAN_W-1:0]                 res_req_n_base,
+    output logic [15:0]                       res_req_n_base,
     input  logic signed [ARRAY_N*OUT_W-1:0]   res_in_bus,
 
     // Drained INT8 Output Stream
     output logic                              out_valid,
     output logic [15:0]                       out_m_idx,
-    output logic [CHAN_W-1:0]                 out_n_base,
+    output logic [15:0]                       out_n_base,
     output logic [ACC_ADDR_W-1:0]             out_acc_addr,
     output logic [ARRAY_N-1:0]                out_lane_valid,
     output logic [TENSOR_ID_W-1:0]            out_dst_tensor_id,
